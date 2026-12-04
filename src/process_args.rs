@@ -2,6 +2,7 @@ use std::io;
 use std::io::{ErrorKind, Read};
 use std::ops::Deref;
 use std::process::exit;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use clap::Parser;
@@ -12,7 +13,7 @@ use rdev::GrabError;
 use crate::args::{Args, MouseActionsCommands};
 use crate::config::{get_config_from_args, IS_WAYLAND};
 use crate::single_instance::get_instance;
-use crate::{config, grab, process_event, record, single_instance};
+use crate::{config, grab, process_event, record, single_instance, tray};
 
 #[cfg(target_os = "linux")]
 static DEV_PATH: &str = "/dev/input";
@@ -76,7 +77,7 @@ pub fn process_args(args: Args) {
 pub fn trace(args: &Arc<Args>) -> Result<(), GrabError> {
     let _instance = get_instance().unwrap();
     let config = get_config_from_args(args, false);
-    grab::start_grab_binding(args.clone(), config, process_event::trace_event)
+    grab::start_grab_binding(args.clone(), config, Arc::new(AtomicBool::new(false)), process_event::trace_event)
 }
 
 pub fn record(args: &Arc<Args>) -> Result<(), GrabError> {
@@ -86,13 +87,17 @@ pub fn record(args: &Arc<Args>) -> Result<(), GrabError> {
         "Start record event : draw a shape with the {:?} button :",
         config.lock().unwrap().shape_button
     );
-    grab::start_grab_binding(args.clone(), config, record::record_event)
+    grab::start_grab_binding(args.clone(), config, Arc::new(AtomicBool::new(false)), record::record_event)
 }
 
 pub fn start(args: &Arc<Args>) -> Result<(), GrabError> {
     let _instance = get_instance().unwrap();
     let config = get_config_from_args(args, true);
-    grab::start_grab_binding(args.clone(), config, process_event::process_event)
+    let paused = Arc::new(AtomicBool::new(false));
+    if !args.no_tray {
+        tray::spawn_tray(paused.clone(), config::get_config_path(&args.config_path));
+    }
+    grab::start_grab_binding(args.clone(), config, paused, process_event::process_event)
 }
 
 pub fn list_bindings(args: &Arc<Args>) -> Result<(), GrabError> {
@@ -109,7 +114,7 @@ pub fn list_bindings(args: &Arc<Args>) -> Result<(), GrabError> {
 pub fn grab_one_event(args: &Arc<Args>) -> Result<(), GrabError> {
     let _instance = get_instance().unwrap();
     let config = get_config_from_args(&args, false);
-    grab::start_grab_binding(args.clone(), config, process_event::grab_one_event)
+    grab::start_grab_binding(args.clone(), config, Arc::new(AtomicBool::new(false)), process_event::grab_one_event)
 }
 
 pub fn stop() -> Result<(), GrabError> {
