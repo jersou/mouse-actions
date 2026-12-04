@@ -11,6 +11,10 @@ pub struct Args {
     #[clap(short, long)]
     pub no_listen: bool,
 
+    /// don't show the system tray icon
+    #[clap(long)]
+    pub no_tray: bool,
+
     /// config path, default : ~/.config/mouse-actions.json
     #[clap(short, long)]
     pub config_path: Option<String>,

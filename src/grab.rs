@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::{thread, time};
 
@@ -20,11 +21,14 @@ pub struct GrabContext {
     pub config: Arc<Mutex<Config>>,
     pub last_point: Arc<Mutex<Point>>,
     pub args: Arc<Args>,
+    /// when true, every event passes through untouched (tray "Pause")
+    pub paused: Arc<AtomicBool>,
 }
 
 pub fn start_grab_binding(
     args: Arc<Args>,
     config: Arc<Mutex<Config>>,
+    paused: Arc<AtomicBool>,
     process_event_fn: fn(Arc<Mutex<Config>>, ClickEvent, Arc<Args>) -> bool,
 ) -> Result<(), GrabError> {
     // FIXME : to avoid "Release Enter key event" to be lost (if run the script by Enter press in a terminal)
@@ -46,6 +50,7 @@ pub fn start_grab_binding(
             config: config.clone(),
             last_point: last_point.clone(),
             args: args.clone(),
+            paused: paused.clone(),
         };
         grab_event_fn(event, context, process_event_fn)
     })
@@ -60,9 +65,18 @@ pub fn grab_event_fn(
         config,
         last_point,
         args,
+        paused,
     }: GrabContext,
     process_event_fn: fn(Arc<Mutex<Config>>, ClickEvent, Arc<Args>) -> bool,
 ) -> Option<Event> {
+    if paused.load(Ordering::Relaxed) {
+        // drop any shape in progress so resuming starts clean
+        if !point_history.lock().unwrap().is_empty() {
+            point_history.lock().unwrap().clear();
+        }
+        *button_state.lock().unwrap() = ButtonState::None;
+        return Some(event);
+    }
     match event.event_type {
         EventType::MouseMove { x, y } => {
             if args.no_listen {
@@ -220,8 +234,63 @@ pub fn normalize_points(input_points: &PointHistory, use_avg: bool) -> PointHist
 
 #[cfg(test)]
 mod tests {
-    use crate::event::{Point, PointHistory};
-    use crate::grab::normalize_points;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+    use std::time::SystemTime;
+
+    use clap::Parser;
+    use rdev::{Button, Event, EventType};
+
+    use crate::args::Args;
+    use crate::config::Config;
+    use crate::event::{ButtonState, ClickEvent, KeyboardState, MouseButton, Point, PointHistory};
+    use crate::grab::{grab_event_fn, normalize_points, GrabContext};
+
+    fn noop_process_fn(_: Arc<Mutex<Config>>, _: ClickEvent, _: Arc<Args>) -> bool {
+        true
+    }
+
+    fn must_not_process_fn(_: Arc<Mutex<Config>>, _: ClickEvent, _: Arc<Args>) -> bool {
+        panic!("process_event_fn must not be called while paused");
+    }
+
+    fn context(paused: bool) -> GrabContext {
+        GrabContext {
+            point_history: Arc::new(Mutex::new(PointHistory::new())),
+            button_state: Arc::new(Mutex::new(ButtonState::None)),
+            keyboard_state: Arc::new(Mutex::new(KeyboardState::default())),
+            config: Arc::new(Mutex::new(Config {
+                shape_button: MouseButton::Right,
+                bindings: vec![],
+            })),
+            last_point: Arc::new(Mutex::new(Point { x: 10, y: 10 })),
+            args: Arc::new(Args::parse_from(["mouse-actions", "--no-listen"])),
+            paused: Arc::new(AtomicBool::new(paused)),
+        }
+    }
+
+    fn right_press() -> Event {
+        Event {
+            time: SystemTime::now(),
+            name: None,
+            event_type: EventType::ButtonPress(Button::Right),
+        }
+    }
+
+    #[test]
+    fn test_shape_button_press_is_grabbed_when_active() {
+        let res = grab_event_fn(right_press(), context(false), noop_process_fn);
+        assert!(res.is_none(), "active: shape button press must be grabbed");
+    }
+
+    #[test]
+    fn test_paused_passes_events_through_without_processing() {
+        let ctx = context(true);
+        let history = ctx.point_history.clone();
+        let res = grab_event_fn(right_press(), ctx, must_not_process_fn);
+        assert!(res.is_some(), "paused: event must pass through untouched");
+        assert!(history.lock().unwrap().is_empty(), "paused: no shape recording");
+    }
 
     #[test]
     fn test_normalize_points() {
